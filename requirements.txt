@@ -1,0 +1,9 @@
+langgraph
+langchain-groq
+fastapi
+uvicorn
+supabase
+python-dotenv
+pytest
+langgraph-checkpoint-postgres
+redis
