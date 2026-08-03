@@ -6,4 +6,5 @@ supabase
 python-dotenv
 pytest
 langgraph-checkpoint-postgres
+psycopg[binary]==3.2.3
 redis
