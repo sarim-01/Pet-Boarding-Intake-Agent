@@ -49,6 +49,16 @@ def _cleanup_booking(booking_id: str):
 
 
 def test_max_happy_path_confirms_booking():
+    # Manual testing (curl, manual_test.py, live demo runs) creates real
+    # bookings that never get cleaned up automatically. This test's
+    # capacity assumption only holds if large_dog_area actually has room —
+    # so clear out any leftover Max bookings first, rather than depending
+    # on remembering to do it manually every time.
+    leftover = db.table("bookings").select("id").eq("pet_id", MAX_ID).execute()
+    for row in leftover.data:
+        db.table("care_sheets").delete().eq("booking_id", row["id"]).execute()
+        db.table("bookings").delete().eq("id", row["id"]).execute()
+
     graph = build_graph()
     result = graph.invoke(
         _initial_state("Hi, I need to board my dog Max for John Smith, March 10 2026 to March 15 2026.")
