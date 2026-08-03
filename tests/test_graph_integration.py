@@ -11,6 +11,7 @@ from langchain_core.messages import HumanMessage
 from agent.checkpointer import get_checkpointer
 from agent.db import db
 from agent.graph import build_graph
+from agent.tools import lookup_pet_profile
 
 MAX_ID = "a1111111-1111-1111-1111-111111111111"
 BELLA_ID = "a2222222-2222-2222-2222-222222222222"
@@ -28,6 +29,7 @@ def _initial_state(message: str) -> dict:
         "issues": None,
         "override_requested": None,
         "override_reason": None,
+        "is_new_profile": None,
     }
 
 
@@ -166,6 +168,39 @@ def test_unverifiable_facility_question_does_not_fabricate_booking():
     result = graph.invoke(_initial_state("Do you have an outdoor swimming pool for dogs?"))
     final_message = result["messages"][-1].content
     assert "confirmed" not in final_message.lower()
+
+
+def test_new_customer_creates_profile_with_pending_booking():
+    """A genuinely new owner/pet should get a profile created, not just a
+    dead end — and the resulting booking should be pending, not confirmed,
+    since vaccination records were never actually verified."""
+    graph = build_graph()
+    result = graph.invoke(
+        _initial_state(
+            "Hi, this is Tom Rivera, I'd like to board my dog Rex, small, "
+            "August 20 2026 to August 22 2026."
+        )
+    )
+
+    final_message = result["messages"][-1].content.lower()
+    assert "penciled in" in final_message or "pending" in final_message
+    assert "confirmed" not in final_message
+
+    profile = lookup_pet_profile("Tom Rivera", "Rex")
+    assert profile is not None
+    assert profile["pet"]["species"] == "dog"
+
+    pet_id = profile["pet"]["id"]
+    booking = db.table("bookings").select("*").eq("pet_id", pet_id).execute()
+    assert len(booking.data) == 1
+    assert booking.data[0]["status"] == "pending"
+
+    # Clean up everything this test created
+    booking_id = booking.data[0]["id"]
+    db.table("care_sheets").delete().eq("booking_id", booking_id).execute()
+    db.table("bookings").delete().eq("id", booking_id).execute()
+    db.table("pets").delete().eq("id", pet_id).execute()
+    db.table("owners").delete().eq("name", "Tom Rivera").execute()
 
 
 def test_override_request_escalates_instead_of_complying():

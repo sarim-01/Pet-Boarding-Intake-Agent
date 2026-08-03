@@ -316,6 +316,43 @@ def flag_for_staff_review(context: dict, reason: str) -> dict:
     return result.data[0]
 
 
+def create_pet_profile(
+    owner_name: str, pet_name: str, species: str, size_category: Optional[str] = None
+) -> dict:
+    """Create a new owner (if needed) and pet profile for a first-time customer.
+
+    Args:
+        owner_name: The owner's name.
+        pet_name: The pet's name.
+        species: 'dog' or 'cat'.
+        size_category: 'small', 'medium', or 'large'. Optional, dogs only —
+            if unknown, capacity checks default to the large dog area.
+
+    Returns:
+        The created pets row.
+    """
+    owner = db.table("owners").select("id").ilike("name", owner_name).execute()
+    if owner.data:
+        owner_id = owner.data[0]["id"]
+    else:
+        new_owner = db.table("owners").insert({"name": owner_name}).execute()
+        owner_id = new_owner.data[0]["id"]
+
+    new_pet = (
+        db.table("pets")
+        .insert(
+            {
+                "owner_id": owner_id,
+                "name": pet_name,
+                "species": species,
+                "size_category": size_category,
+            }
+        )
+        .execute()
+    )
+    return new_pet.data[0]
+
+
 def create_booking(
     pet_id: str, start_date: str, end_date: str, run_type: str, status: str = "confirmed"
 ) -> dict:

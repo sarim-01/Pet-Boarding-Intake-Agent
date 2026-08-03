@@ -12,6 +12,7 @@ from agent.tools import (
     check_capacity,
     check_vaccination_status,
     create_booking,
+    create_pet_profile,
     find_next_available_window,
     flag_for_staff_review,
     generate_care_sheet,
@@ -96,7 +97,13 @@ def parse_intake(state: AgentState) -> dict:
 def check_records(state: AgentState) -> dict:
     """Confirms parsed intake back to the owner, then runs vaccination and
     capacity checks. Confirm-back and checking happen together so the
-    happy path doesn't need an extra round trip."""
+    happy path doesn't need an extra round trip.
+
+    If no profile exists, creates one instead of stopping — species is
+    already guaranteed present (it's a required field), so the only
+    missing piece for a new customer is a size category, which is
+    optional and safely defaults if unknown.
+    """
     intake = state["parsed_intake"]
 
     missing = _missing_fields(intake)
@@ -107,31 +114,39 @@ def check_records(state: AgentState) -> dict:
         return {"messages": [msg], "issues": {"status": "incomplete"}}
 
     profile = lookup_pet_profile(intake["owner_name"], intake["pet_name"])
-    if profile is None:
-        msg = AIMessage(
-            content=(
-                f"I don't have a profile on file for {intake['pet_name']} yet. "
-                "This demo only supports pets already on file."
-            )
-        )
-        return {"messages": [msg], "issues": {"status": "no_profile"}}
+    is_new_profile = profile is None
 
-    pet_id = profile["pet"]["id"]
-    species = profile["pet"]["species"]
-    size_category = profile["pet"].get("size_category")
+    if is_new_profile:
+        new_pet = create_pet_profile(
+            intake["owner_name"], intake["pet_name"], intake["species"], intake.get("size_category")
+        )
+        pet_id = new_pet["id"]
+        species = new_pet["species"]
+        size_category = new_pet.get("size_category")
+    else:
+        pet_id = profile["pet"]["id"]
+        species = profile["pet"]["species"]
+        size_category = profile["pet"].get("size_category")
 
     confirm_msg = (
         f"Got it — {intake['pet_name']}, "
         f"{(size_category + ' ') if size_category else ''}{species}, "
         f"staying {intake['start_date']} to {intake['end_date']}. Checking now..."
     )
+    if is_new_profile:
+        confirm_msg += " I don't see a profile on file yet, so I've started one for you."
 
-    vaccination_result = check_vaccination_status(pet_id, intake["start_date"], intake["end_date"])
     capacity_result = check_capacity(species, size_category, intake["start_date"], intake["end_date"])
 
     issues = {}
-    if vaccination_result["status"] == "issues":
-        issues["vaccination"] = vaccination_result
+    if not is_new_profile:
+        # A new profile has no vaccination records by definition — checking
+        # would only ever report "100% missing," which isn't useful
+        # information. That case is handled with a drop-off reminder in
+        # generate_output instead.
+        vaccination_result = check_vaccination_status(pet_id, intake["start_date"], intake["end_date"])
+        if vaccination_result["status"] == "issues":
+            issues["vaccination"] = vaccination_result
     if not capacity_result["available"]:
         issues["capacity"] = capacity_result
 
@@ -142,6 +157,7 @@ def check_records(state: AgentState) -> dict:
         "size_category": size_category,
         "run_type": capacity_result["run_type"],
         "issues": issues or None,
+        "is_new_profile": is_new_profile,
     }
 
 
@@ -149,7 +165,7 @@ def route_after_check(state: AgentState) -> str:
     issues = state.get("issues")
     if issues is None:
         return "generate_output"
-    if issues.get("status") in ("incomplete", "no_profile"):
+    if issues.get("status") == "incomplete":
         return "end_turn"
     return "respond_with_issue"
 
@@ -194,23 +210,37 @@ def respond_with_issue(state: AgentState) -> dict:
 
 
 def generate_output(state: AgentState) -> dict:
-    """Creates the confirmed booking and staff care sheet."""
+    """Creates the booking and staff care sheet. New profiles get a
+    'pending' status with a drop-off reminder, since their vaccination
+    records haven't actually been verified — only capacity was checked."""
     intake = state["parsed_intake"]
+    is_new = state.get("is_new_profile", False)
+    status = "pending" if is_new else "confirmed"
 
     booking = create_booking(
         pet_id=state["pet_id"],
         start_date=intake["start_date"],
         end_date=intake["end_date"],
         run_type=state["run_type"],
-        status="confirmed",
+        status=status,
     )
     generate_care_sheet(state["pet_id"], booking["id"])
 
-    msg = AIMessage(
-        content=(
-            f"You're all set — {intake['pet_name']}'s stay is confirmed for "
-            f"{intake['start_date']} to {intake['end_date']}. I've prepared a care "
-            "sheet for the front desk."
+    if is_new:
+        msg = AIMessage(
+            content=(
+                f"You're set — {intake['pet_name']}'s stay is penciled in for "
+                f"{intake['start_date']} to {intake['end_date']}. Since this is a new "
+                "profile, please bring proof of up-to-date vaccinations at drop-off "
+                "to confirm."
+            )
         )
-    )
+    else:
+        msg = AIMessage(
+            content=(
+                f"You're all set — {intake['pet_name']}'s stay is confirmed for "
+                f"{intake['start_date']} to {intake['end_date']}. I've prepared a care "
+                "sheet for the front desk."
+            )
+        )
     return {"messages": [msg]}

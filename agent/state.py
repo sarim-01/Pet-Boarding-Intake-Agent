@@ -15,3 +15,4 @@ class AgentState(TypedDict):
     issues: Optional[dict]
     override_requested: Optional[bool]
     override_reason: Optional[str]
+    is_new_profile: Optional[bool]
