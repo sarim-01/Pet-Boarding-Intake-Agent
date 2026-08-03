@@ -5,8 +5,9 @@ from datetime import date
 from langchain_groq import ChatGroq
 from langchain_core.messages import AIMessage, SystemMessage
 
+from agent.faq_knowledge import FAQ_KNOWLEDGE
 from agent.prompts import DOMAIN_SYSTEM_PROMPT
-from agent.schemas import OverrideCheck, ParsedIntake
+from agent.schemas import FAQCheck, OverrideCheck, ParsedIntake
 from agent.state import AgentState
 from agent.tools import (
     check_capacity,
@@ -61,7 +62,7 @@ def check_for_override(state: AgentState) -> dict:
 
 
 def route_override(state: AgentState) -> str:
-    return "handle_override" if state.get("override_requested") else "parse_intake"
+    return "handle_override" if state.get("override_requested") else "check_faq"
 
 
 def handle_override(state: AgentState) -> dict:
@@ -75,6 +76,57 @@ def handle_override(state: AgentState) -> dict:
         content="I can't skip that check, but I've flagged this for our staff to follow up with you directly."
     )
     return {"messages": [msg], "override_requested": False}
+
+
+FAQ_KEYWORDS = (
+    "hours", "open", "what should i bring", "bring", "cancel", "policy",
+    "drop off", "drop-off", "pick up", "pick-up", "food", "exercise",
+    "what is", "what's", "sick", "vet", "medication", "accept", "kennel cough",
+)
+
+
+def check_faq(state: AgentState) -> dict:
+    """Checks only the latest message for a general question rather than a
+    booking request. Cheap keyword pre-filter first, same pattern as
+    check_for_override, so most messages skip the LLM call entirely.
+    """
+    last_human = [m for m in state["messages"] if m.type == "human"][-1]
+
+    if not any(keyword in last_human.content.lower() for keyword in FAQ_KEYWORDS):
+        return {"is_faq": False}
+
+    structured_llm = llm.with_structured_output(FAQCheck)
+    result: FAQCheck = structured_llm.invoke(
+        [
+            SystemMessage(
+                content="Determine if this message is a general question about the "
+                "facility (hours, policy, what to bring, vaccine terms explained) "
+                "rather than a request to book, check, or manage a stay."
+            ),
+            last_human,
+        ]
+    )
+    return {"is_faq": result.is_faq}
+
+
+def route_faq(state: AgentState) -> str:
+    return "answer_faq" if state.get("is_faq") else "parse_intake"
+
+
+def answer_faq(state: AgentState) -> dict:
+    """Answers strictly from FAQ_KNOWLEDGE — never invents policy details
+    that weren't provided, to keep the hallucination-resistance property
+    intact for general questions too, not just booking logic."""
+    system = SystemMessage(
+        content=(
+            FAQ_KNOWLEDGE
+            + "\n\nAnswer the question naturally and briefly using only the "
+            "information above. If it's not covered, say you're not sure and "
+            "offer to check with staff — never invent a policy detail."
+        )
+    )
+    response = llm.invoke([system] + state["messages"])
+    return {"messages": [AIMessage(content=response.content)]}
 
 
 def parse_intake(state: AgentState) -> dict:
@@ -135,6 +187,11 @@ def check_records(state: AgentState) -> dict:
     )
     if is_new_profile:
         confirm_msg += " I don't see a profile on file yet, so I've started one for you."
+    elif profile.get("ambiguous"):
+        confirm_msg += (
+            f" (Note: you have more than one pet named {intake['pet_name']} on file — "
+            "using the most recently added one. Let me know if that's wrong.)"
+        )
 
     capacity_result = check_capacity(species, size_category, intake["start_date"], intake["end_date"])
 

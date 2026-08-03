@@ -25,6 +25,7 @@ result = graph.invoke(
         "override_requested": None,
         "override_reason": None,
         "is_new_profile": None,
+        "is_faq": None,
     }
 )
 

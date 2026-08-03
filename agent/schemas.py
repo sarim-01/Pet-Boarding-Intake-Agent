@@ -23,3 +23,10 @@ class OverrideCheck(BaseModel):
     reason: Optional[str] = Field(
         default=None, description="Brief description of what was asked to be overridden."
     )
+
+
+class FAQCheck(BaseModel):
+    is_faq: bool = Field(
+        description="True if this is a general question (hours, policies, what to bring, "
+        "vaccine terms, what happens if X) rather than a request to book a stay."
+    )

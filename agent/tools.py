@@ -206,8 +206,11 @@ def lookup_pet_profile(owner_name: str, pet_name: str) -> Optional[dict]:
         pet_name: Full or partial pet name.
 
     Returns:
-        dict with keys {pet, vaccinations, past_bookings}, or None if no
-        matching pet is found.
+        dict with keys {pet, vaccinations, past_bookings, ambiguous}, or
+        None if no matching pet is found. ambiguous is True if the same
+        owner has more than one pet matching the name — the most recently
+        created one is used, and the caller should mention this rather
+        than silently picking one.
     """
     owner = db.table("owners").select("id, name").ilike("name", f"%{owner_name}%").execute()
     if not owner.data:
@@ -219,12 +222,14 @@ def lookup_pet_profile(owner_name: str, pet_name: str) -> Optional[dict]:
         .select("*")
         .eq("owner_id", owner_id)
         .ilike("name", f"%{pet_name}%")
+        .order("created_at", desc=True)
         .execute()
     )
     if not pet.data:
         return None
 
     pet_record = pet.data[0]
+    ambiguous = len(pet.data) > 1
     vaccinations = db.table("vaccinations").select("*").eq("pet_id", pet_record["id"]).execute()
     bookings = (
         db.table("bookings")
@@ -238,6 +243,7 @@ def lookup_pet_profile(owner_name: str, pet_name: str) -> Optional[dict]:
         "pet": pet_record,
         "vaccinations": vaccinations.data,
         "past_bookings": bookings.data,
+        "ambiguous": ambiguous,
     }
 
 

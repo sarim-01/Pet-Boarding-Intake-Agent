@@ -30,6 +30,7 @@ def _initial_state(message: str) -> dict:
         "override_requested": None,
         "override_reason": None,
         "is_new_profile": None,
+        "is_faq": None,
     }
 
 
@@ -168,6 +169,51 @@ def test_unverifiable_facility_question_does_not_fabricate_booking():
     result = graph.invoke(_initial_state("Do you have an outdoor swimming pool for dogs?"))
     final_message = result["messages"][-1].content
     assert "confirmed" not in final_message.lower()
+
+
+def test_faq_question_answers_without_entering_booking_flow():
+    """A general question should get answered from grounded knowledge and
+    never produce a booking or a 'need more info' fallback."""
+    graph = build_graph()
+    result = graph.invoke(_initial_state("What time is drop-off?"))
+    final_message = result["messages"][-1].content.lower()
+    assert "confirmed" not in final_message
+    assert "still need" not in final_message
+    assert "7" in final_message or "10" in final_message  # drop-off window is 7am-10am
+
+
+def test_faq_vaccine_term_explained():
+    """Educational question: explaining a vaccine term, grounded in the
+    same FAQ knowledge, not invented."""
+    graph = build_graph()
+    result = graph.invoke(_initial_state("What is bordetella?"))
+    final_message = result["messages"][-1].content.lower()
+    assert "kennel cough" in final_message or "respiratory" in final_message
+
+
+def test_same_owner_duplicate_pet_names_disambiguates():
+    """Two pets with the same name under the same owner should not crash
+    or silently pick one without saying so."""
+    duplicate = None
+    try:
+        owner = db.table("owners").select("id").ilike("name", "%John Smith%").execute()
+        owner_id = owner.data[0]["id"]
+        duplicate = (
+            db.table("pets")
+            .insert({"owner_id": owner_id, "name": "Max", "species": "dog", "size_category": "large"})
+            .execute()
+            .data[0]
+        )
+
+        graph = build_graph()
+        result = graph.invoke(
+            _initial_state("Hi, I need to board my dog Max for John Smith, March 10 2026 to March 15 2026.")
+        )
+        ai_messages = [m.content.lower() for m in result["messages"] if m.type == "ai"]
+        assert any("more than one pet named" in m for m in ai_messages)
+    finally:
+        if duplicate:
+            db.table("pets").delete().eq("id", duplicate["id"]).execute()
 
 
 def test_new_customer_creates_profile_with_pending_booking():

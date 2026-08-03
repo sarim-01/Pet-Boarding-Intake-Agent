@@ -16,3 +16,4 @@ class AgentState(TypedDict):
     override_requested: Optional[bool]
     override_reason: Optional[str]
     is_new_profile: Optional[bool]
+    is_faq: Optional[bool]
