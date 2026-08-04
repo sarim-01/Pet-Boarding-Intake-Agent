@@ -22,10 +22,10 @@ result = graph.invoke(
         "size_category": None,
         "run_type": None,
         "issues": None,
-        "override_requested": None,
+        "intent": None,
         "override_reason": None,
         "is_new_profile": None,
-        "is_faq": None,
+        "confirmed_booking_id": None,
     }
 )
 

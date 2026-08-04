@@ -8,7 +8,7 @@ process instead of one test function.
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
@@ -76,14 +76,21 @@ def chat(request: ChatRequest):
             "size_category": None,
             "run_type": None,
             "issues": None,
-            "override_requested": None,
+            "intent": None,
             "override_reason": None,
             "is_new_profile": None,
-            "is_faq": None,
+            "confirmed_booking_id": None,
         }
     else:
         input_state = {"messages": [HumanMessage(content=request.message)]}
 
-    result = graph.invoke(input_state, config=config)
+    try:
+        result = graph.invoke(input_state, config=config)
+    except Exception as e:
+        # Surface a clean, readable error (e.g. an upstream LLM rate limit)
+        # instead of an unhandled crash — callers can detect "rate" or
+        # "quota" in this message and back off rather than treating it as
+        # a hard failure.
+        raise HTTPException(status_code=503, detail=f"Agent request failed: {e}")
 
     return ChatResponse(reply=result["messages"][-1].content, status="ok")

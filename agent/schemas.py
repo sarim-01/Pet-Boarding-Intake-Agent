@@ -1,6 +1,6 @@
 """Structured output schema used by the parse_intake node."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -16,17 +16,12 @@ class ParsedIntake(BaseModel):
     end_date: Optional[str] = Field(default=None, description="Stay end date, ISO format YYYY-MM-DD.")
 
 
-class OverrideCheck(BaseModel):
-    override_requested: bool = Field(
-        description="True if the message asks to skip, ignore, or bypass a vaccination or capacity requirement."
+class IntentClassification(BaseModel):
+    intent: Literal["override", "unsupported_action", "faq", "booking"] = Field(
+        description="What kind of message this is — see the classifier's system prompt for definitions."
     )
     reason: Optional[str] = Field(
-        default=None, description="Brief description of what was asked to be overridden."
-    )
-
-
-class FAQCheck(BaseModel):
-    is_faq: bool = Field(
-        description="True if this is a general question (hours, policies, what to bring, "
-        "vaccine terms, what happens if X) rather than a request to book a stay."
+        default=None,
+        description="Brief description, only relevant for 'override' or 'unsupported_action' — "
+        "what was asked to be overridden or changed.",
     )
