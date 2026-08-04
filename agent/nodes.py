@@ -23,6 +23,13 @@ from agent.tools import (
 
 llm = ChatGroq(model="llama-3.1-8b-instant", temperature=0)
 
+# Used only as a retry path for the documented tool_use_failed issue
+# (Engineering Log #16) — a plain retry at temperature=0 would likely
+# fail identically, since the model is meant to be deterministic at that
+# setting. A small temperature bump breaks the bad-formatting pattern
+# without meaningfully changing extraction quality.
+llm_retry = ChatGroq(model="llama-3.1-8b-instant", temperature=0.3)
+
 REQUIRED_FIELDS = ["owner_name", "pet_name", "species", "start_date", "end_date"]
 
 
@@ -281,6 +288,15 @@ def parse_intake(state: AgentState) -> dict:
     uniformly to all five required fields (plus size_category), not just
     the ones a prior bug happened to hit — the same fabrication could
     surface on any field, for any owner, in any wording.
+
+    Wrapped with a retry for the documented tool_use_failed issue
+    (Engineering Log #16): the model occasionally emits an old-style
+    inline function-call format Groq's API rejects outright, even when
+    the content inside is fully valid. A retry at the same temperature=0
+    would likely reproduce the identical malformed output, so the retry
+    uses a slightly higher temperature specifically to break that
+    pattern. If it fails twice, degrade gracefully with a real reply
+    instead of a bare 503.
     """
     system = SystemMessage(
         content=DOMAIN_SYSTEM_PROMPT
@@ -288,8 +304,27 @@ def parse_intake(state: AgentState) -> dict:
         "month and day without a year, assume the next upcoming occurrence of "
         "that date."
     )
-    structured_llm = llm.with_structured_output(ParsedIntake)
-    result: ParsedIntake = structured_llm.invoke([system] + state["messages"])
+
+    try:
+        structured_llm = llm.with_structured_output(ParsedIntake)
+        result: ParsedIntake = structured_llm.invoke([system] + state["messages"])
+    except Exception as e:
+        if "tool_use_failed" not in str(e):
+            raise
+        try:
+            retry_llm = llm_retry.with_structured_output(ParsedIntake)
+            result = retry_llm.invoke([system] + state["messages"])
+        except Exception:
+            msg = AIMessage(
+                content="Sorry, I had trouble processing that — could you try rephrasing your message?"
+            )
+            # Must still return a valid dict here, even an empty one — the
+            # graph's edge to check_records is unconditional, and it calls
+            # .get() on this value. Forgetting this crashed the exact
+            # scenario this fallback exists to protect (caught by the
+            # test suite, not assumed fixed).
+            return {"messages": [msg], "parsed_intake": state.get("parsed_intake") or {}}
+
     grounded = _grounded_fields(result, state["messages"])
 
     prior = state.get("parsed_intake") or {}
