@@ -66,16 +66,24 @@ bonded housing, pricing information, booking on behalf of someone else.
 Two services, one shared Supabase Postgres database, reached two
 different ways:
 
-```
-Frontend (Vercel)  --AGENT_URL-->  Agent (Railway: FastAPI + LangGraph)
-     |                                   |
-     | NEXT_PUBLIC_SUPABASE_ANON_KEY     | SUPABASE_URL + SERVICE_KEY
-     | read-only, RLS-scoped             | REST API, full access, bypasses RLS
-     |  (dashboard reads only)           |
-     |                                   | DATABASE_URL
-     |                                   | direct Postgres, LangGraph checkpoints
-     v                                   v
-              Supabase Postgres  (project: your-project-ref)
+```mermaid
+%%{init: {'theme':'base', 'themeVariables': {
+  'primaryColor': '#ffffff',
+  'primaryTextColor': '#000000',
+  'primaryBorderColor': '#333333',
+  'lineColor': '#666666',
+  'edgeLabelBackground': '#ffffff'
+}}}%%
+flowchart TD
+    Frontend["Frontend<br/>Vercel"] -->|"POST /chat"| Agent["Agent<br/>FastAPI + LangGraph, Railway"]
+    Dashboard["Staff Dashboard<br/>anon key, RLS-scoped"] -->|"direct read, select-only"| DB[("Supabase Postgres<br/>your-project-ref")]
+    Agent -->|"SERVICE_KEY, REST API<br/>bypasses RLS"| DB
+    Agent -->|"DATABASE_URL, direct Postgres<br/>checkpoint tables"| DB
+
+    style Frontend fill:#ffffff,stroke:#333,color:#000
+    style Dashboard fill:#ffffff,stroke:#333,color:#000
+    style Agent fill:#dddddd,stroke:#333,color:#000
+    style DB fill:#dddddd,stroke:#333,color:#000
 ```
 
 | Concern | How it's handled |
@@ -90,16 +98,46 @@ Frontend (Vercel)  --AGENT_URL-->  Agent (Railway: FastAPI + LangGraph)
 
 ### Graph flow (`agent/graph.py`, `agent/nodes.py`)
 
-```
-classify_intent   single LLM call → {override | unsupported_action | faq | booking}
-      │
-      ├─ override            → handle_override            → flag_for_staff_review → END
-      ├─ unsupported_action   → handle_unsupported_action   → flag_for_staff_review → END
-      ├─ faq                  → answer_faq (grounded in FAQ_KNOWLEDGE)              → END
-      └─ booking              → parse_intake → check_records → route_after_check
-                                                                    ├─ generate_output      (confirmed / pending)
-                                                                    ├─ respond_with_issue   (loop-back, waits for reply)
-                                                                    └─ end_turn             (still missing required fields)
+```mermaid
+%%{init: {'theme':'base', 'themeVariables': {
+  'primaryColor': '#ffffff',
+  'primaryTextColor': '#000000',
+  'primaryBorderColor': '#333333',
+  'lineColor': '#666666',
+  'edgeLabelBackground': '#ffffff'
+}}}%%
+flowchart TD
+    Start(["Owner message"]) --> Classify["classify_intent<br/>one full-context LLM call"]
+
+    Classify -->|override| Override["handle_override"]
+    Classify -->|unsupported_action| Unsupported["handle_unsupported_action"]
+    Classify -->|faq| FAQ["answer_faq<br/>grounded in FAQ_KNOWLEDGE"]
+    Classify -->|booking| Parse["parse_intake<br/>+ grounding check"]
+
+    Override --> Flag["flag_for_staff_review"]
+    Unsupported --> Flag
+    Flag --> EndA(["End turn"])
+    FAQ --> EndB(["End turn"])
+
+    Parse --> Check["check_records<br/>vaccination + capacity"]
+    Check --> Route{route_after_check}
+    Route -->|all clear| Generate["generate_output<br/>booking confirmed / pending"]
+    Route -->|issue found| Issue["respond_with_issue<br/>loop-back, waits for reply"]
+    Route -->|missing fields| EndC(["End turn, asks for more"])
+
+    Generate --> EndD(["End turn"])
+    Issue --> EndE(["End turn"])
+
+    style Start fill:#ffffff,stroke:#333,color:#000
+    style Classify fill:#dddddd,stroke:#333,color:#000
+    style Override fill:#dddddd,stroke:#333,color:#000
+    style Unsupported fill:#dddddd,stroke:#333,color:#000
+    style FAQ fill:#dddddd,stroke:#333,color:#000
+    style Parse fill:#dddddd,stroke:#333,color:#000
+    style Flag fill:#dddddd,stroke:#333,color:#000
+    style Check fill:#dddddd,stroke:#333,color:#000
+    style Generate fill:#dddddd,stroke:#333,color:#000
+    style Issue fill:#dddddd,stroke:#333,color:#000
 ```
 
 `classify_intent` is one full-context LLM call that replaced three
@@ -300,13 +338,9 @@ is a real row a human sees, not just chat copy).
   `staff_review_queue`) via explicit policies in `schema.sql`.
   `vaccinations` and `facility_runs` intentionally have no policy at
   all — fully inaccessible to that key. No table grants the anon key
-  any write access. See Engineering Log #17.
-  - **Checkpoint tables** (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
-  `checkpoint_migrations`) were found with RLS fully disabled and no
-  policies — meaning full conversation history was readable by anyone
-  with the public anon key. Fixed: RLS enabled on all four, deliberately
-  with zero policies (fully closed to the public API), since only the
-  backend's direct Postgres connection needs them.
+  any write access. See Engineering Log #17. The LangGraph checkpoint
+  tables (which hold complete raw conversation history) had this same
+  class of exposure risk via disabled RLS — see Engineering Log #18.
 - **CORS** on `/chat` is currently `allow_origins=["*"]`, deliberately
   permissive for this demo — a production deployment should restrict it
   to the frontend's actual origin.
@@ -355,13 +389,19 @@ genuinely how much investigation each one took.
 **#16 — A deterministic Groq API crash on a specific, valid input**
 - **Symptom**: `"Hi, this is Tom Rivera, I'd like to board my dog Rex, small, August 20 2026 to August 22 2026."` reproducibly crashed `parse_intake` 4/4 times with `400 tool_use_failed`.
 - **Root cause**: the model's own rejected output, visible in the error body, was actually a fully valid, complete answer — it had emitted the call using an old-style inline `<function=...>` syntax instead of Groq's native tool-calling protocol, which Groq rejects regardless of whether the JSON inside is valid. Confirmed unrelated to #15: the exception fires inside the raw API call, before any grounding code runs.
-- **Status**: not fixed. `main.py` catches it and returns a clean `503` rather than crashing the process, so the customer-facing failure is "temporarily unavailable," not a stack trace.
+- **Fix**: `parse_intake` now wraps the structured-output call in try/except. On `tool_use_failed` specifically, it retries once with a second `ChatGroq` instance at `temperature=0.3` instead of `0` — a plain retry at the original temperature would likely reproduce the identical malformed output, since the model is meant to be deterministic at `temperature=0`; the small bump breaks the bad-formatting pattern without meaningfully changing extraction quality. Any other exception type is re-raised, not swallowed. If the retry also fails, it degrades gracefully with a real reply ("could you try rephrasing that?") instead of a bare 503, and correctly preserves the existing `parsed_intake` rather than resetting it — an earlier version of this fallback forgot that and crashed the exact scenario it exists to protect, caught by the test suite.
+- **Status**: fixed.
 
 **#17 — Staff dashboard showed zero data on all three tabs, with no visible error**
 - **Symptom**: reported as "is this even working?" The database was not empty (26 real bookings at the time).
 - **Root cause**: reproduced the frontend's exact query using its own anon key — `count: 0`, no error, the classic PostgREST signature of RLS silently denying a role with no matching policy. Confirmed via `pg_class`/`pg_policies`: every table had RLS **enabled** with **zero policies anywhere**, directly contradicting an earlier assumption (and an earlier version of this document) that RLS was disabled. This is a stricter failure mode than disabled-RLS would have been — nothing was ever actually exposed — but it broke the dashboard outright.
 - **Fix**: 5 minimal, read-only `select`-to-`anon` policies on exactly the 5 tables the dashboard queries. Nothing on `vaccinations`/`facility_runs` (never read by the dashboard), no write policy anywhere (the dashboard is 100% read-only). Applied live, then added to `schema.sql` so a fresh setup doesn't drift from this again.
 - **Verified**: against the real running dashboard — all three tabs render correctly.
+
+**#18 — LangGraph checkpoint tables had RLS fully disabled, exposing full conversation history**
+- **Found**: while re-auditing table-by-table RLS status after #17, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, and `checkpoint_migrations` — the tables `langgraph-checkpoint-postgres` uses to persist every conversation — showed `relrowsecurity: False`, unlike every application table. Disabled RLS means the public anon key had the same default broad access to these as to any other table, unlike the application tables which were already scoped (#17). This is more sensitive than it sounds: these tables hold complete raw conversation transcripts, not just structured booking data.
+- **Fix**: RLS enabled on all four, deliberately with **zero** policies — fully closed to the public API, since only the backend's direct `DATABASE_URL` connection (which doesn't go through PostgREST/RLS at all) ever needs them.
+- **Verified**: `pg_class.relrowsecurity` now `True` on all four, confirmed via direct query.
 
 ### Still open
 
@@ -387,7 +427,6 @@ Scoped, real items — none invented for this document:
 - **Update/cancel path** for an existing booking or profile (use-case gap #1).
 - **Reconnect logic for the checkpointer** — a pool, or retry-once on a dead connection.
 - **A deterministic backstop for override/unsupported-action detection**, matching the `confirmed_booking_id` pattern.
-- **Retry-on-`tool_use_failed`** for the Groq crash.
 - **Grounding for `answer_faq`**, not just `parse_intake`.
 - **Authentication on `/dashboard`**.
 - **Emergency contact** collection (use-case gap #3).
