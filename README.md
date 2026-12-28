@@ -1,6 +1,5 @@
 # Pet Boarding Intake Agent
 
-![CI](https://github.com/sarim-01/Pet-Boarding-Backend/actions/workflows/ci_cd.yaml/badge.svg)
 ![Python 3.13](https://img.shields.io/badge/python-3.13-blue)
 ![LangGraph](https://img.shields.io/badge/agent-LangGraph-1a1a2e)
 
@@ -15,8 +14,7 @@ flatly refusing.
 
 | | |
 |---|---|
-| **Live agent** | `https://pet-boarding-backend-production.up.railway.app` |
-| **Frontend repo** | `github.com/sarim-01/Pet-Boarding-Deep-Agent-` |
+| **Frontend repo** | [github.com/sarim-01/Pet-Boarding-Intake-Agent-UI](https://github.com/sarim-01/Pet-Boarding-Intake-Agent-UI) |
 | **Stack** | Python 3.13 · FastAPI · LangGraph · Groq (`llama-3.1-8b-instant`) · Supabase Postgres |
 | **Tests** | 25 (pytest), run against real Supabase data and a real LLM — no mocks |
 

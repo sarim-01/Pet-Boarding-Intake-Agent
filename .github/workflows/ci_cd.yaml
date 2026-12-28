@@ -1,10 +1,8 @@
 name: Run Tests
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  # Runs on demand: the suite needs a live Supabase database and an LLM API key.
+  workflow_dispatch:
 
 jobs:
   test:
