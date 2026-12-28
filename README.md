@@ -15,7 +15,7 @@ flatly refusing.
 | | |
 |---|---|
 | **Frontend repo** | [github.com/sarim-01/Pet-Boarding-Intake-Agent-UI](https://github.com/sarim-01/Pet-Boarding-Intake-Agent-UI) |
-| **Stack** | Python 3.13 · FastAPI · LangGraph · Groq (`llama-3.1-8b-instant`) · Supabase Postgres |
+| **Stack** | Python 3.13 · FastAPI · LangGraph · Groq (Llama 3.1, `llama-3.1-8b-instant`) · Supabase Postgres |
 | **Tests** | 25 (pytest), run against real Supabase data and a real LLM — no mocks |
 
 This is the single technical document for this repo. It supersedes four
